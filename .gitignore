@@ -1,0 +1,6 @@
+/build/
+/ReplayAtlas.iconset/
+.DS_Store
+*.aoe2record
+*.aoe2spgame
+*.csv
