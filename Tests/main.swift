@@ -1,5 +1,30 @@
 import Foundation
 
+// Exercise both Feral file modes without needing a game process.
+let mp = URL(fileURLWithPath: "/tmp/MP Replay example.aoe2record")
+let reader = "f90\0ar\0o0t4096\0n\(mp.path)\0"
+let writer = "f77\0au\0o0t8192\0n\(mp.path)\0"
+precondition(Playback.descriptor(in: reader) == .replay(mp, offset: 4096))
+precondition(Playback.descriptor(in: writer) == .recording(mp, offset: 8192))
+precondition(Playback.descriptor(in: "f77\0au\0o0t8192\0n/tmp/SP Replay test.aoe2record\0") == nil)
+precondition(Playback.descriptor(in: "f90\0ar\0o0t0\0n/tmp/game.log\0") == nil)
+
+// Two syncs, a complete Stop order, then a split Resign order.
+let fixture = ReplayHeader(
+    build: 188329, mapID: 9, mapName: nil, players: [], controllerSlots: [:],
+    bodyOffset: 0, dimension: 120, speed: 1.7)
+var words: [UInt32] = [5, 500, 1, 1, 1, 0, 0, 0, 2, 104, 2, 104, 1, 4, 0x0101, 208, 1, 4, 0x010b, 208]
+let bytes = words.withUnsafeBytes { Data($0) }
+let partialOrder = try CommandStream.read(bytes.dropLast(1), header: fixture, names: .shared)
+let received = try CommandStream.read(bytes, header: fixture, names: .shared)
+precondition(partialOrder.isSpectator && partialOrder.commands.map(\.label) == ["Stop"])
+precondition(received.isSpectator && received.commands.map(\.label) == ["Stop", "Resign"])
+words.append(contentsOf: [3, 0, 0, 0])  // Camera event invalidates a spectator candidate.
+let camera = try CommandStream.read(words.withUnsafeBytes { Data($0) }, header: fixture, names: .shared)
+precondition(!camera.isSpectator)
+print("Passed file access, spectator detection and split order checks.")
+if CommandLine.arguments.dropFirst() == ["--self-test"] { exit(0) }
+
 // Run against real recordings so a game patch that changes the format is easy to spot.
 let files = CommandLine.arguments.dropFirst().map { Recording(URL(fileURLWithPath: $0)) }
 let library = files.isEmpty ? Recording.library() : files
@@ -10,6 +35,7 @@ var advances = 0
 var terrains = 0
 var missingOrders = 0
 var builds = Set<Int>()
+var spectators = 0
 
 for recording in library {
     do {
@@ -35,6 +61,7 @@ for recording in library {
             }
         }
         parsed += 1
+        if stream.isSpectator { spectators += 1 }
         if !stream.isComplete { partial += 1 }
         builds.insert(match.header.build)
         orders += commands.count
@@ -43,7 +70,9 @@ for recording in library {
         print("No readable orders in", recording.url.lastPathComponent)
     }
 }
-print("Read \(parsed) of \(library.count) files, including \(partial) partial timelines. Builds", builds.sorted())
+print(
+    "Read \(parsed) of \(library.count) files. Partial timelines: \(partial). Spectator recordings: \(spectators). Builds",
+    builds.sorted())
 print(
     "\(orders) commands, \(terrains) maps, \(advances) recorded age completions, \(missingOrders) without a matching order."
 )

@@ -33,6 +33,7 @@ struct CommandStream: Sendable {
     let economy: [EconomySample]
     let ages: [AgeAdvance]
     let isComplete: Bool
+    let isSpectator: Bool
 
     // DE log operations and timings follow the aoc-mgz fast parser.
     static func read(_ data: Data, header: ReplayHeader, names: Names) throws -> CommandStream {
@@ -51,6 +52,11 @@ struct CommandStream: Sendable {
             var economy: [EconomySample] = []
             var ages: [AgeAdvance] = []
             var complete = false
+            // In Feral MP logs a spectator records slot 1 with successive syncs.
+            // A player's recording includes their camera after the first sync.
+            var spectator =
+                try bytes.count >= cursor + 12 && word(bodyOffset + 16) == 1
+                && word(cursor) == 2 && word(cursor + 8) == 2
             operations: while cursor + 4 <= bytes.count {
                 let code = try word(cursor)
                 let time = Double(elapsed) / 1000
@@ -91,7 +97,9 @@ struct CommandStream: Sendable {
                         }
                         cursor += 360
                     }
-                case 3: cursor += 16  // camera
+                case 3:
+                    spectator = false
+                    cursor += 16
                 case 4:  // system notifications and chat
                     guard cursor + 12 <= bytes.count else { break operations }
                     let end = cursor + 12 + (try word(cursor + 8))
@@ -115,7 +123,7 @@ struct CommandStream: Sendable {
             }
             return CommandStream(
                 duration: Double(elapsed) / 1000, commands: commands,
-                economy: economy, ages: ages, isComplete: complete)
+                economy: economy, ages: ages, isComplete: complete, isSpectator: spectator)
         }
     }
 }

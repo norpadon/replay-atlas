@@ -1,8 +1,8 @@
 import AppKit
 
-struct Playback: Sendable, Equatable {
-    let url: URL
-    let offset: Int64
+enum Playback: Sendable, Equatable {
+    case replay(URL, offset: Int64)
+    case recording(URL, offset: Int64)
 
     static func current() -> Playback? {
         let game = NSRunningApplication.runningApplications(withBundleIdentifier: "com.feralinteractive.ageofempires2")
@@ -18,14 +18,21 @@ struct Playback: Sendable, Equatable {
             try process.run()
             let files = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
             process.waitUntilExit()
-            // NUL-separated descriptor, read-only access, decimal offset and name.
-            // A game being played writes to its recording, so skip writable files.
-            guard let match = files.firstMatch(of: #/f\d+\x00ar\x00o0t(\d+)\x00n([^\x00]+\.aoe2record)\x00/#),
-                let offset = Int64(match.1)
-            else { return nil }
-            return Playback(url: URL(fileURLWithPath: String(match.2)), offset: offset)
+            return descriptor(in: files)
         } catch {
             return nil
         }
+    }
+
+    static func descriptor(in files: String) -> Playback? {
+        // lsof's NUL-separated access, offset and filename fields. Feral opens
+        // saved games read-only and a growing multiplayer recording read/write.
+        for file in files.matches(of: #/f\d+\x00a([ru])\x00o0t(\d+)\x00n([^\x00]+\.aoe2record)\x00/#) {
+            guard let offset = Int64(file.2) else { continue }
+            let url = URL(fileURLWithPath: String(file.3))
+            if file.1 == "r" { return .replay(url, offset: offset) }
+            if url.lastPathComponent.hasPrefix("MP Replay ") { return .recording(url, offset: offset) }
+        }
+        return nil
     }
 }

@@ -19,6 +19,13 @@ extension Player {
     }
 }
 
+enum FollowState: String {
+    case off = "Follow AoE2"
+    case waiting = "Waiting for game"
+    case replay = "Following replay"
+    case live = "Live spectator"
+}
+
 @Observable @MainActor
 final class Session {
     var library: [Recording] = []
@@ -26,8 +33,8 @@ final class Session {
     var match: Match?
     var error: String?
     var scanning = false
-    var following = false
-    var connected = false
+    var follow: FollowState = .off
+    var following: Bool { follow != .off }
     var time = 0.0
     var playing = false
     var rate = 1.0
@@ -51,33 +58,36 @@ final class Session {
         }
         library = recordings
         scanning = false
-        if !library.contains(where: { $0.url == selected }) { selected = library.first?.url }
+        if !library.contains(where: { $0.url == selected }) { open(library.first?.url) }
     }
 
-    func open(_ url: URL) {
-        if !library.contains(where: { $0.id == url }) { library.insert(Recording(url), at: 0) }
-        selected = url
-    }
-
-    func load() {
-        playing = false
-        player = nil
-        query = ""
-        filter = nil
-        time = 0
-        error = nil
-        match = nil
-        commands = []
-        selectedCommand = nil
-        guard let url = selected else { return }
-        do {
-            let result = try Match(Recording(url))
-            match = result
-            commands = result.stream.commands
-        } catch {
-            self.error =
-                "The file contains no recorded orders, is unfinished or uses an unsupported format.\n\(url.lastPathComponent)"
+    func open(_ url: URL?) {
+        let item = url.map(Recording.init)
+        let snapshot = try? item.map(Match.init)
+        show(snapshot, at: 0)
+        if let item, snapshot == nil {
+            selected = item.url
+            error =
+                "The file contains no recorded orders, is unfinished or uses an unsupported format.\n\(item.url.lastPathComponent)"
         }
+    }
+
+    private func show(_ snapshot: Match?, at position: Double) {
+        let item = snapshot?.item
+        if selected != item?.url {
+            player = nil
+            query = ""
+            filter = nil
+        }
+        if let item, !library.contains(where: { $0.id == item.id }) {
+            library.insert(item, at: 0)
+        }
+        selected = item?.url
+        playing = false
+        time = position
+        error = nil
+        match = snapshot
+        applyFilters()
     }
 
     func applyFilters() {
@@ -92,14 +102,14 @@ final class Session {
     }
 
     func seek(_ value: Double, selecting id: Int? = nil) {
-        following = false
+        follow = .off
         playing = false
         selectedCommand = id
         time = min(max(0, value), match?.duration ?? 0)
     }
 
     func togglePlay() {
-        following = false
+        follow = .off
         selectedCommand = nil
         if time >= match?.duration ?? 0 { time = 0 }
         playing.toggle()
@@ -121,27 +131,53 @@ final class Session {
     }
 
     func followGame() async {
-        connected = false
         guard following else { return }
         playing = false
         selectedCommand = nil
+        var previous: Playback?
         while following && !Task.isCancelled {
             let playback = await Task.detached { Playback.current() }.value
             guard following && !Task.isCancelled else { return }
-            connected = playback != nil
-            if let playback {
-                if selected != playback.url { open(playback.url) }
-                if let match, match.item.url == playback.url { time = match.position(at: playback.offset) }
+            if playback != previous {
+                switch playback {
+                case .replay(let url, let offset):
+                    if selected != url || follow != .replay { open(url) }
+                    if let match {
+                        follow = .replay
+                        time = match.position(at: offset)
+                    } else {
+                        follow = .waiting
+                    }
+                case .recording(let url, _):
+                    await refreshSpectator(url)
+                case nil:
+                    // The final buffered orders may arrive as the descriptor closes.
+                    if follow == .live, let selected { await refreshSpectator(selected) }
+                    if following && !Task.isCancelled { follow = .waiting }
+                }
+                previous = playback
             }
             try? await Task.sleep(for: .seconds(1.5))
         }
+    }
+
+    private func refreshSpectator(_ url: URL) async {
+        let item = selected == url ? match?.item : nil
+        let snapshot = await Task.detached { try? Match(item ?? Recording(url)) }.value
+        guard following && !Task.isCancelled else { return }
+        guard let snapshot, snapshot.stream.isSpectator else {
+            follow = .waiting
+            return
+        }
+        show(snapshot, at: snapshot.duration)
+        follow = snapshot.stream.isComplete ? .waiting : .live
     }
 
     func chooseFile() {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "aoe2record")!]
         if panel.runModal() == .OK, let url = panel.url {
-            following = false
+            follow = .off
             open(url)
         }
     }
@@ -180,7 +216,7 @@ final class Session {
                 .frame(minWidth: 1030, minHeight: 735)
                 .onOpenURL { url in
                     if url.isFileURL && url.pathExtension.lowercased() == "aoe2record" {
-                        session.following = false
+                        session.follow = .off
                         session.open(url)
                     }
                 }
@@ -220,8 +256,8 @@ struct LibraryView: View {
                         get: { session.selected },
                         set: { value in
                             if let value {
-                                session.following = false
-                                session.selected = value
+                                session.follow = .off
+                                session.open(value)
                             }
                         })
                 ) {
@@ -267,16 +303,16 @@ struct LibraryView: View {
                 .toolbar {
                     ToolbarItemGroup {
                         Button {
-                            session.following.toggle()
+                            session.follow = session.following ? .off : .waiting
                         } label: {
                             HStack {
                                 Image(systemName: session.following ? "link.circle.fill" : "link")
-                                Text(
-                                    session.following
-                                        ? (session.connected ? "Following AoE2" : "Waiting for replay") : "Follow AoE2")
+                                Text(session.follow.rawValue)
                             }
                             .foregroundStyle(session.following ? Color.sea : .primary)
-                        }.help("Follow the native game's approximate playback position. Click again to disconnect.")
+                        }.help(
+                            "Follow a saved replay or a live match you are spectating in AoE2. Click again to disconnect."
+                        )
                         Button("Reveal recording", systemImage: "folder") {
                             if let url = session.selected { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                         }.disabled(session.selected == nil)
@@ -288,7 +324,6 @@ struct LibraryView: View {
                 }.toolbarRole(.automatic)
         }
         .task { await session.rescan() }
-        .onChange(of: session.selected, initial: true) { session.load() }
         .task(id: session.following) { await session.followGame() }
         .task(id: session.playing ? session.rate : 0) { await session.advance() }
         .alert("Export failed", isPresented: Binding(get: { session.alert != nil }, set: { _ in session.alert = nil }))
@@ -330,7 +365,7 @@ struct QuickHelp: View {
                 "Bars count commands per interval. Diamonds mark recorded age completions. Research entries show when the order was issued. Stockpile estimates combine all four resources from replay checksums."
             )
             Text(
-                "Follow AoE2 tracks a replay already playing in the native Mac game. It reads the position of the open file every 1.5 seconds. Buffering can shift the estimate by several seconds. Seeking here disconnects and never controls AoE2."
+                "Choose Follow AoE2 while spectating a match or playing a replay in the native Mac game. Live spectator follows the latest recorded orders in batches, with the game's spectator delay and extra buffering. Replay times are approximate. Seeking here disconnects without controlling AoE2."
             )
             Text("⌘R refreshes your library. ⌘E exports the filtered orders as CSV. All analysis stays on this Mac.")
                 .foregroundStyle(.secondary)

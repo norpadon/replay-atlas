@@ -11,7 +11,11 @@ struct Review: View {
                     HStack(spacing: 9) {
                         Text(match.item.title).font(.system(size: 23, weight: .semibold, design: .rounded)).lineLimit(1)
                         Text(match.item.matchup).font(.callout.bold()).foregroundStyle(Color.sea)
-                        if !match.stream.isComplete {
+                        if session.follow == .live {
+                            Label("LIVE", systemImage: "dot.radiowaves.left.and.right")
+                                .font(.caption.bold()).foregroundStyle(Color.sea)
+                                .help("The newest commands recorded by AoE2. Updates arrive in batches.")
+                        } else if !match.stream.isComplete {
                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.gold)
                                 .help("No end-of-game record. This timeline may be incomplete.")
                         }
@@ -74,9 +78,9 @@ struct Review: View {
             }.help("Play or pause the command timeline")
             Button("Forward 10 seconds", systemImage: "goforward.10") { session.seek(session.time + 10) }
             HStack(spacing: 4) {
-                Text((session.following && session.connected ? "≈ " : "") + timestamp(session.time)).foregroundStyle(
+                Text((session.follow == .replay ? "≈ " : "") + timestamp(session.time)).foregroundStyle(
                     Color.gold)
-                Text("/ " + timestamp(match.duration)).foregroundStyle(.secondary)
+                if session.follow != .live { Text("/ " + timestamp(match.duration)).foregroundStyle(.secondary) }
             }.font(.system(size: 14, weight: .medium, design: .monospaced))
             Picker("Rate", selection: $session.rate) {
                 ForEach([1.0, 2, 4, 8, 16], id: \.self) { Text("\(Int($0))×").tag($0) }

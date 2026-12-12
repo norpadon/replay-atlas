@@ -6,8 +6,8 @@
 <key>CFBundleName</key><string>Replay Atlas</string>
 <key>CFBundleDisplayName</key><string>Replay Atlas</string>
 <key>CFBundleIconFile</key><string>ReplayAtlas.icns</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>1.1</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
